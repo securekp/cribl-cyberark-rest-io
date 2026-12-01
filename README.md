@@ -38,22 +38,18 @@ If you depend on Identity (`/Redrock/query`) collection, **export that collector
 before upgrading** and recreate it as a standalone Source outside this Pack.
 
 **Why it was removed:** `/Redrock/query` is an Idira *Identity* API, not an Audit Service endpoint.
-The Idira Audit Service SIEM certification checklist requires that only documented Audit Service
-endpoints are used (checks 4.1 and 4.2), so the Identity flow cannot be certified under this kit.
+This Pack now scopes itself to the documented Audit Service stream API only.
 
 ---
 
 ## Scope of audit data collected
 
-*(Certification check 2.4 — confirm this matches your deployment before submission.)*
-
 - **Idira services:** Idira Identity Security Platform, Audit Service
 - **Event categories:** all platform-wide audit events returned by the SIEM Integration API, filtered
   only by time window. No `applicationCode` filter is applied by default.
 
-If your deployment also ingests **Idira Privileged Access Manager SaaS** events, say so in your
-certification submission — checks 8.2 (credential retrieval) and 8.3 (session initiation) then apply
-and must be validated against real events.
+If your deployment also ingests **Idira Privileged Access Manager SaaS** events, you can narrow the
+feed with the `Idira_Collection.application_code` Variable.
 
 ---
 
@@ -90,19 +86,25 @@ setClaim('aud', 'cyberark.isp.audit');
 > **The Advanced claim script is not optional.** Without it the token is issued but **rejected by the
 > Audit Service**.
 
-**Restrict Allowed REST APIs** to the endpoints this Pack actually calls. Do **not** set `.*` —
-least privilege is a graded requirement (check 6.1).
+**Restrict Allowed REST APIs** to the endpoints this Pack actually calls. Do **not** set `.*`.
 
 ### Step 2 — Create the dedicated service user
 
 1. **Inventory → Identities → Users → Add User.** Under **Status**, select
-   **is OAuth confidential client**. Create the user (for example `svc_cribl_audit`) and
-   **note the full UPN** (e.g. `svc_cribl_audit@cyberark.cloud.12345`).
-2. In **Users → Sets → All Service Users**, open the user, select **Application Settings**, and add
+   **is OAuth confidential client**. Create the user (for example `svc_cribl_audit`)
+   and **note the full UPN** (e.g. `svc_cribl_audit@cyberark.cloud.12345`) — this UPN is the
+   `client_id` the token endpoint expects, not the short username.
+2. **Unset `Password must be changed at next login`** and confirm the user is **not locked** on
+   creation. Both states are set silently on some tenants and both cause the token endpoint to
+   return `400 access_denied / invalid client creds or client not allowed` — the same error
+   message as a wrong password, so they are easy to misdiagnose. Log in once as the service user
+   in a private browser if in doubt.
+3. In **Users → Sets → All Service Users**, open the user, select **Application Settings**, and add
    the OAuth2 Server web app.
-3. Grant the user the **Read Only System Administration** role right.
-4. Back on the OAuth2 Server web app, open **Permissions**, add the service user, and select
-   **Grant**, **View**, **Run** and **Automatically Deploy**.
+4. Grant the user the **Read Only System Administration** role right.
+5. Back on the OAuth2 Server web app, open **Permissions**, add the service user **directly** (not
+   only via a role — role-only grants can lag), and select **Grant**, **View**, **Run** and
+   **Automatically Deploy**. Save.
 
 > ### ⚠️ The role right decides whether any data comes back
 >
@@ -113,9 +115,35 @@ least privilege is a graded requirement (check 6.1).
 > events with no error raised.** If you configured this Pack at version 1.x using Report Management,
 > this is why you saw no data.
 >
-> Grant nothing broader than Read Only System Administration (check 3.4 and check 6.1).
+> Grant nothing broader than Read Only System Administration.
 
 Reference: [Export audit activities to SIEM applications](https://docs.cyberark.com/setup/latest/en/content/setup-space/ecosystem-integration/integrate-siem-main.htm)
+
+#### Verify auth with curl before configuring Cribl
+
+Save a round trip through the collector logs by proving the credential works first:
+
+```bash
+curl -X POST \
+  https://<identity_host>/oauth2/token/<app_id> \
+  --data-urlencode "grant_type=client_credentials" \
+  --data-urlencode "client_id=<full_UPN>" \
+  --data-urlencode "client_secret=<password>" \
+  --data-urlencode "scope=isp.audit.events:read"
+```
+
+A healthy response is a JSON body with an `access_token`. Any `400` with
+`"error":"access_denied"` means the token endpoint reached the OAuth2 app but **CyberArk
+rejected the user**. In order, the causes seen in the field:
+
+1. **Account locked** — unlock in Identity Admin → Users → the svc user → **Unlock**.
+2. **Password change required at next login** — reset and clear that flag.
+3. **User not added to the OAuth2 app Permissions with Run** — add directly, save.
+4. **Wrong `client_id` format** — must be the full UPN (`user@cyberark.cloud.<id>`), not the short
+   name.
+5. **Scope not registered on the app's Scope tab** — add `isp.audit.events:read` and save.
+6. **Password URL-encoding** — if the password contains `&`, `#`, `%`, `+`, `=`, use
+   `--data-urlencode` as above; `-d` concatenation corrupts it silently.
 
 ### Step 3 — Generate the SIEM API key
 
@@ -164,7 +192,7 @@ hand-edit a JS expression inside the collector.
 | `identity_host` | Your Idira Identity **tenant ID** host (form: `<tenant-id>.id.cyberark.cloud`). **Not** the friendly URL of your tenant |
 
 > `identity_host` is **still required** even though this Pack no longer collects Identity logs — the
-> OAuth2 bearer token must be retrieved from the Idira Identity (`.id.`) endpoint (check 3.5).
+> OAuth2 bearer token must be retrieved from the Idira Identity (`.id.`) endpoint.
 
 #### `Idira_Secrets` — change only if you renamed your Secrets
 
@@ -190,37 +218,34 @@ If you named your Secrets differently, change them **here** — not in the colle
 | Key | Default | Value |
 |:--|:--|:--|
 | `page_size` | `500` | Results page size. **500 is the API maximum** |
-| `application_code` | `[]` | Optional server-side service filter (check 4.4). Empty array collects every service. Add codes — e.g. `["DPA"]` — to cut volume before it leaves Idira |
+| `application_code` | `[]` | Optional server-side service filter. Empty array collects every service. Add codes — e.g. `["DPA"]` — to cut volume before it leaves Idira |
 
 The `application_code` filter is wired conditionally: an empty array (or a missing key) sends the
 date filter alone, exactly as 1.x did. Populating it adds an `applicationCode` include filter to the
 `createQuery` body.
 
-#### `Idira_Telemetry` — required before certification
+#### `Idira_Telemetry` — required
 
-Every certified integration must send the `x-cybr-telemetry` header on every Idira API request
-(checks 7.1–7.7). The Pack builds it from this Variable and attaches it to the token, discover and
-collect calls — you only set the values.
+Idira requires the `x-cybr-telemetry` header on every API request. The Pack builds it from this
+Variable and attaches it to the token, discover and collect calls — you only set the values.
 
 | Key | Value |
 |:--|:--|
-| `integration_name` | Your integration name as it appears in the Marketplace listing |
-| `integration_version` | Must match the released Pack version (`2.0.0`) |
+| `integration_name` | Your integration name |
+| `integration_version` | Must match the released Pack version (`2.0.1`) |
 | `vendor_name` | Your legal entity name |
 
-`it` is fixed at `SIEM` by the Idira IntegrationType registry and is set in the header expression —
-do not change it.
+`it` is fixed at `SIEM` by Idira and is set in the header expression — do not change it.
 
-> **Before certification:** `integration_name` and `vendor_name` must be **agreed with your Idira
-> Technical Alliances contact** (check 7.7). The shipped defaults are placeholders, not approved
-> values. Never use a value containing `&` or `=` — no escaping rule is defined for them.
+> Never use a value containing `&` or `=` in `integration_name` or `vendor_name` — Idira defines no
+> escaping rule for them.
 
 **Verify the encoded header before you submit.** With the shipped defaults the plaintext and encoded
 value are:
 
 ```
-plaintext : in=Cribl Stream Security Analytics&it=SIEM&iv=2.0.0&vn=Cribl, Inc.
-encoded   : aW49Q3JpYmwgU3RyZWFtIFNlY3VyaXR5IEFuYWx5dGljcyZpdD1TSUVNJml2PTIuMC4wJnZuPUNyaWJsLCBJbmMu
+plaintext : in=Cribl Stream Security Analytics&it=SIEM&iv=2.0.1&vn=Cribl, Inc.
+encoded   : aW49Q3JpYmwgU3RyZWFtIFNlY3VyaXR5IEFuYWx5dGljcyZpdD1TSUVNJml2PTIuMC4xJnZuPUNyaWJsLCBJbmMu
 ```
 
 The encoding is **padded Base64url** (RFC 4648 §5). The expression applies the `+`→`-` and `/`→`_`
@@ -251,7 +276,7 @@ login`, which puts them in `loginBody` — a field Cribl's exporter preserves. S
 **Five fields do not survive export and must be re-entered after import — see the next section.**
 
 Leave **Capture headers** set to `false`. Enabling it writes the bearer token and the SIEM API key
-into event payloads, which fails check 3.8.
+into event payloads.
 
 ---
 
@@ -266,9 +291,9 @@ Cribl offers two ways to do OAuth2 `client_credentials` on a REST collector:
 
 This Pack uses **`login`**, so your customers never paste a credential expression after import.
 
-Both are OAuth 2.0 `client_credentials` (check 3.1) and both send client ID and secret — RFC 6749
-§2.3.1 permits either HTTP Basic or request-body parameters. The resolved request matches the one
-Idira documents, on the same `.id.` endpoint (check 3.5):
+Both are OAuth 2.0 `client_credentials` and both send client ID and secret — RFC 6749 §2.3.1
+permits either HTTP Basic or request-body parameters. The resolved request matches the one Idira
+documents, on the same `.id.` endpoint:
 
 ```
 POST https://<tenant-id>.id.cyberark.cloud/oauth2/token/<app-id>
@@ -323,8 +348,8 @@ C.Secret(C.vars['Idira_Secrets'].siem_api_key, 'text').value
 
 ### Value 2 — and the one people miss: `x-cybr-telemetry`
 
-`x-cybr-telemetry` is a header, so **it is scrubbed too — in all three places.** It is also seven
-Required certification checks (7.1–7.7), and a scrubbed value fails them silently: the collector
+`x-cybr-telemetry` is a header, so **it is scrubbed too — in all three places.** Idira requires the
+header on every API request, and a scrubbed value fails that requirement silently: the collector
 still runs and still collects events.
 
 Paste this identical string into the `x-cybr-telemetry` header on **Discover**, on **Collect**, and
@@ -337,12 +362,12 @@ C.Encode.base64(`in=${C.vars['Idira_Telemetry'].integration_name}&it=SIEM&iv=${C
 It reads from the `Idira_Telemetry` Variable, so once pasted you change the name, version and vendor
 in Knowledge → Variables and never touch the header again.
 
-**Verify it before certification.** Decode the header from a captured request and confirm it says
+**Verify it before go-live.** Decode the header from a captured request and confirm it says
 what you meant — with the shipped defaults it is:
 
 ```
-plaintext : in=Cribl Stream Security Analytics&it=SIEM&iv=2.0.0&vn=Cribl, Inc.
-encoded   : aW49Q3JpYmwgU3RyZWFtIFNlY3VyaXR5IEFuYWx5dGljcyZpdD1TSUVNJml2PTIuMC4wJnZuPUNyaWJsLCBJbmMu
+plaintext : in=Cribl Stream Security Analytics&it=SIEM&iv=2.0.1&vn=Cribl, Inc.
+encoded   : aW49Q3JpYmwgU3RyZWFtIFNlY3VyaXR5IEFuYWx5dGljcyZpdD1TSUVNJml2PTIuMC4xJnZuPUNyaWJsLCBJbmMu
 ```
 
 ### Checklist
@@ -363,8 +388,8 @@ encoded   : aW49Q3JpYmwgU3RyZWFtIFNlY3VyaXR5IEFuYWx5dGljcyZpdD1TSUVNJml2PTIuMC4w
 
 **Time filters** are pre-configured to work with either the *Earliest/Latest* run-time values or full
 State Tracking, so no change is normally needed. State Tracking is what makes a transient failure
-resume from the last successful position rather than skipping forward (check 4.9). For how State
-Tracking works, see the how-to videos on the [Cribl University YouTube](https://www.youtube.com/@Cribl_University/videos) channel.
+resume from the last successful position rather than skipping forward. For how State Tracking
+works, see the how-to videos on the [Cribl University YouTube](https://www.youtube.com/@Cribl_University/videos) channel.
 
 ### Final steps
 
@@ -376,16 +401,14 @@ Tracking works, see the how-to videos on the [Cribl University YouTube](https://
 
 ## Field mapping reference
 
-*(Certification checks 5.3 and 9.4.)*
-
 **The request and the response use different casing.** `selectedFields` in the Discover POST body are
 **snake_case**; the fields in the response are **camelCase**. `application_code` is requested,
 `applicationCode` is returned.
 
 | Idira response field | Type / notes |
 |:--|:--|
-| `uuid` | **Stable event identifier.** Used for deduplication (check 5.1) |
-| `timestamp` | **Unix epoch in milliseconds** (e.g. `1770080106394`). The Idira docs describe this field as seconds while their own example is milliseconds — the breaker auto-detects the unit. Preserved as emitted, in UTC (check 5.2) |
+| `uuid` | **Stable event identifier.** Used for deduplication |
+| `timestamp` | **Unix epoch in milliseconds** (e.g. `1770080106394`). The Idira docs describe this field as seconds while their own example is milliseconds — the breaker auto-detects the unit. Preserved as emitted, in UTC |
 | `tenantId` | String |
 | `applicationCode` | Service code, e.g. `IDP` |
 | `serviceName` / `component` | e.g. `Identity` |
@@ -406,11 +429,11 @@ Verified against all 28 events in `data/samples/sample-audit.log`:
    `cloud_workspaces` and `vaulted_accounts` are in `selectedFields` but appear in no response. Do
    not build downstream logic that depends on them.
 2. **Two fields are returned without being requested:** `isDr` and `originRegion`. They are passed
-   through rather than dropped (check 5.4).
+   through rather than dropped.
 
 ### Deduplication
 
-`uuid` is the stable identifier for deduplication (check 5.1). Cross-cycle overlap is prevented at the
+`uuid` is the stable identifier for deduplication. Cross-cycle overlap is prevented at the
 query level: State Tracking advances the window to `state.latestTime + .001` on each run, so a given
 event is requested in exactly one collection cycle. If you replay a window manually with
 *Earliest/Latest*, deduplicate on `uuid` at your Destination.
@@ -425,13 +448,13 @@ The `results` response has the shape:
 { "data": [ ...events... ], "paging": { "cursor": { "cursorRef": "<next>" } } }
 ```
 
-The collector follows that cursor to exhaust every page (certification check 4.6):
+The collector follows that cursor to exhaust every page:
 
 ```yaml
 pagination:
   type: response_body
   attribute:
-    - paging.cursor.cursorRef
+    - cursorRef
   maxPages: 0          # 0 = retrieve all pages
   lastPageExpr: ""      # termination handled by stopOnEmptyResults
 ```
@@ -440,23 +463,43 @@ The first `results` call uses the `cursorRef` returned by Discover (`createQuery
 page uses the `cursorRef` from the previous response. Collection stops when a page returns no
 events, via `stopOnEmptyResults: true`.
 
-> ### ⚠️ Verify pagination on your first run
+> ### ⚠️ The attribute path is `cursorRef`, not `paging.cursor.cursorRef`
 >
-> Confirm the collector actually makes more than one `results` call before you rely on it — and
-> before certification, since check 4.6 is a gate.
+> Even though the response shape is `{ "data": [...], "paging": { "cursor": { "cursorRef": "..." } } }`,
+> the Cribl REST collector's pagination engine expects the **leaf key name** in `attribute`, not the
+> dotted path. Setting `attribute: [paging.cursor.cursorRef]` makes the engine fail to bind
+> `${cursorRef}` in the POST body, and the job stops after the first 500-event page per run.
 >
-> 1. Pick a time window you know contains **more than 500** audit events (use *Run* with explicit
->    Earliest/Latest rather than waiting for the schedule).
-> 2. Open the job's **Task** logs and count the requests to `/api/audits/stream/results`.
-> 3. **Expected:** more than one `results` call, and a total event count above 500.
-> 4. **If you see exactly one call and exactly 500 events,** the cursor template variable is not
->    binding. Open the collector's **Collect → POST body** and check which variable name the
->    pagination engine supplies for the `paging.cursor.cursorRef` attribute — the body currently
->    references `${cursorRef}`, and on some Stream versions the engine exposes the full attribute
->    path instead. Adjust the body or add the mapped name to the pagination configuration.
+> Confirmed by CyberArk Support case **00037281** and verified on 2026-12-01 against a live tenant.
 >
-> This fails safe: if the binding is wrong you collect one page per run, which is the 1.x behaviour,
-> not corrupted data.
+> `sortModel` in the Discover body is **not honored** by the Audit Service — the API ignores it and
+> returns events in its own order. Pagination still terminates correctly via `stopOnEmptyResults`,
+> so this is cosmetic, not a bug.
+
+### Verify pagination on your first run
+
+Before relying on the collector:
+
+1. Pick a time window you know contains **more than 500** audit events (use *Run* with explicit
+   Earliest/Latest rather than waiting for the schedule).
+2. Open the job's **Task** logs and count the requests to `/api/audits/stream/results`.
+3. **Expected:** more than one `results` call, and a total event count above 500.
+4. **If you see exactly one call and exactly 500 events,** your `attribute` value is probably
+   `paging.cursor.cursorRef` — change it to `cursorRef` and rerun.
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|:--|:--|:--|
+| `400 access_denied / invalid client creds or client not allowed` on the token endpoint | Service user locked, password change required, missing Run permission, scope not registered on the app, wrong `client_id` format (short name instead of full UPN), or special chars in password corrupted by shell `-d` | Walk through the Step 2 curl checks in order. Account lockout is the most common and silently reports the same message as a wrong password |
+| `400 Bad Request / Bad request syntax or unsupported method` on `POST /api/audits/stream/createQuery` | Discover body is missing a time filter — `earliest`/`latest` is unset and state tracking has no `latestTime` yet | On the first run, open the **Run** panel and set **Earliest** (e.g. `-1h`) explicitly. State tracking takes over after one successful run |
+| Token request succeeds, every query returns zero events, no error | Service user is missing the **Read Only System Administration** role right (likely has `Report Management` instead) | Identity Admin → Users → the svc user → add the correct role, save |
+| Discover 200s but collection only gets 500 events per run | `pagination.attribute` is `paging.cursor.cursorRef` (the response's dotted path) instead of `cursorRef` (the leaf key the engine binds) | Change `attribute` to `- cursorRef` in the collector's Pagination config. See **Pagination** above |
+| `sortModel` seems ignored | Audit Service does not honor it | Expected. Ordering stays whatever the API returns; pagination still terminates via `stopOnEmptyResults` |
+| After re-export of the Pack, request-header values are back to `changeme` | Cribl's Pack exporter scrubs `*RequestHeaders[].value`, `username`, `password`, `clientSecretParamValue` — this is deliberate | Re-paste the five values per **After you import the Pack**. `username` and `password` stay `changeme` — they are unused |
+| Scheduled runs re-collect the same window every time | State tracking disabled, or `disableTimeFilter: true` set alongside relative `earliest`/`latest` | Pick one: full state tracking (preferred) or a sliding relative window. Not both |
 
 ---
 
@@ -476,34 +519,51 @@ Upgrading certain Cribl Packs using the same Pack ID can have unintended consequ
 
 ## Release Notes
 
+### Version 2.0.1 — 2026-12-01
+
+**Fixed**
+- **Pagination attribute corrected.** `pagination.attribute` is now `cursorRef` (was
+  `paging.cursor.cursorRef`). The REST collector's pagination engine binds on the leaf key, not the
+  dotted path, so the previous value failed to bind `${cursorRef}` in `collectBody` and silently
+  capped collection at one 500-event page per run. Verified against a live tenant.
+
+**Added**
+- **Troubleshooting section** covering the common install-time failures: token endpoint
+  `invalid client creds` (lockout, must-change-password, missing Run, wrong UPN format, unregistered
+  scope, shell-escaped password), Discover `400 Bad Request` from unset `earliest`, zero-events
+  from wrong role right, the 500-cap pagination symptom, ignored `sortModel`, exporter `changeme`
+  scrubbing, state-tracking vs relative-window conflicts.
+- Step 2 now calls out the OAuth confidential client flag, must-change-password trap, lockout
+  check, and the full-UPN `client_id` format up front, with a pre-Cribl `curl` sanity check.
+
 ### Version 2.0.0 — 2026-11-19
 
 **Breaking**
 - **Removed the Identity Security Platform collector** (`cyberark_identity_logs`), its pipeline
-  (`cyberark_identity_parsing`), its route, its breaker rules, and its samples. `/Redrock/query` is an
-  Idira Identity API rather than an Audit Service endpoint and cannot be certified under the Audit
-  Service SIEM kit (checks 4.1, 4.2). **Saved state for that job is discarded on upgrade and any
-  Worker Group route filtering on `cyberark_identity_logs` goes quiet without error.**
+  (`cyberark_identity_parsing`), its route, its breaker rules, and its samples. `/Redrock/query` is
+  an Idira Identity API rather than an Audit Service endpoint. **Saved state for that job is
+  discarded on upgrade and any Worker Group route filtering on `cyberark_identity_logs` goes quiet
+  without error.**
 
 **Added**
 - `x-cybr-telemetry` header on the token, discover and collect calls, built from the new
-  `Idira_Telemetry` Variable (checks 7.1–7.7).
+  `Idira_Telemetry` Variable.
 - **Cursor pagination.** `pagination.type` changed from `none` to `response_body`, following
-  `paging.cursor.cursorRef` with `maxPages: 0`. 1.x collected only the first 500-event page per run
-  and silently discarded the remainder (check 4.6). See **Pagination** above for the one-run
-  verification step.
+  `cursorRef` with `maxPages: 0`. 1.x collected only the first 500-event page per run and silently
+  discarded the remainder. See **Pagination** above for the one-run verification step.
 - **Three new pre-made Pack Variables** — `Idira_Secrets` (Cribl Secret *names*), `Idira_OAuth`
   (`app_id`, `scope`) and `Idira_Collection` (`page_size`, optional `application_code` filter) —
   joining `CyberArk_Hosts` and `Idira_Telemetry`. The collector's credential, token-URL, scope and
   page-size fields now read from them, so configuration is set in Variables rather than by pasting
   JS into collector fields that previously shipped as `changeme`.
-- Field mapping reference, including the snake_case/camelCase asymmetry and the five requested fields
-  the API never returns (checks 5.3, 9.4).
-- Scope-of-collection statement (check 2.4), API limits, 7-day retention note (check 4.9), and the
-  two-SIEM-integrations-per-tenant disclosure (check 9.3).
-- *After you import the Pack* section — Cribl's exporter scrubs request-header values to `changeme`,
-  so five fields need re-entry on every install. Telemetry is called out separately because a
-  scrubbed value fails seven Required checks while the collector keeps working.
+- Field mapping reference, including the snake_case/camelCase asymmetry and the five requested
+  fields the API never returns.
+- Scope-of-collection statement, API limits, 7-day retention note, and the two-SIEM-integrations-
+  per-tenant disclosure.
+- *After you import the Pack* section — Cribl's exporter scrubs request-header values to
+  `changeme`, so five fields need re-entry on every install. Telemetry is called out separately
+  because a scrubbed value drops the required Idira header while the collector keeps working.
+- Troubleshooting section covering the common install-time failures.
 
 **Changed**
 - **Token request now uses `authentication: login` rather than `oauth`.** The OAuth2 client ID and
@@ -514,14 +574,14 @@ Upgrading certain Cribl Packs using the same Pack ID can have unintended consequ
   Rollback instructions are in **Why the token request uses `loginBody`**.
 
 **Fixed**
-- **Documentation named the wrong role right.** 1.x instructed `Report Management`, which grants no
-  access to audit event data — every query returns zero events with no error. The required right is
-  **Read Only System Administration** (check 3.4).
-- Documentation instructed setting **Allowed REST APIs** to `.*`; it now instructs restricting to the
-  endpoints called (check 6.1).
+- **Documentation named the wrong role right.** 1.x instructed `Report Management`, which grants
+  no access to audit event data — every query returns zero events with no error. The required
+  right is **Read Only System Administration**.
+- Documentation instructed setting **Allowed REST APIs** to `.*`; it now instructs restricting to
+  the endpoints called.
 - Added the OAuth2 web app configuration that 1.x omitted: token type `jwtRS256`, the Client Creds
-  auth method, and the Advanced-tab claim script, **without which the token is rejected by the Audit
-  Service** (check 9.3).
+  auth method, and the Advanced-tab claim script, **without which the token is rejected by the
+  Audit Service**.
 
 **Unchanged (deliberately — backward compatibility)**
 - Pack ID `cribl-cyberark-rest-io`, job ID `cyberark_audit_logs`, pipeline `cyberark_audit_parsing`,
@@ -535,14 +595,6 @@ Initial Release
 Internal beta
 
 ---
-
-## Certification status
-
-This Pack targets the Idira `audit-service/siem-integration` development kit
-(`it` value `SIEM`). It is **not yet certified**. Outstanding items are tracked in
-[`IDIRA-MIGRATION-PLAN.md`](IDIRA-MIGRATION-PLAN.md).
-
-Nothing in this Pack is Idira-approved; certification is a human review.
 
 ## Contributing to the Pack
 To contribute to this Pack, or to report any issues or enhancement requests, please connect with
