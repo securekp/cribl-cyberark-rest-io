@@ -126,7 +126,7 @@ hand-edit the collector form.
 | `Idira_Secrets` | Rename only | `api_key` → `cyberark_api_key`, `siem_api_key` → `cyberark_audit_x_api_key` |
 | `Idira_OAuth` | **Required** | `app_id` = `cribl_audit_app` (must match exactly, or token request 404s), `scope` = `isp.audit.events:read` |
 | `Idira_Collection` | Optional | `page_size` (500 is the API max), `application_code` = `[]` by default; populate (e.g. `["DPA"]`) to cut volume before it leaves Idira |
-| `Idira_Telemetry` | **Required** | `integration_name`, `integration_version` (must match Pack version `2.0.1`), `vendor_name`. `it` is fixed at `SIEM`. Never use `&` or `=` in `integration_name` or `vendor_name` |
+| `Idira_Telemetry` | **Required** | `integration_name`, `integration_version` (must match Pack version `2.0.2`), `vendor_name`. `it` is fixed at `SIEM`. Never use `&` or `=` in `integration_name` or `vendor_name` |
 
 ---
 
@@ -166,8 +166,8 @@ C.Encode.base64(`in=${C.vars['Idira_Telemetry'].integration_name}&it=SIEM&iv=${C
 **Verify the decoded telemetry header before go-live.** With the shipped defaults it is:
 
 ```
-plaintext : in=Cribl Stream Security Analytics&it=SIEM&iv=2.0.1&vn=Cribl, Inc.
-encoded   : aW49Q3JpYmwgU3RyZWFtIFNlY3VyaXR5IEFuYWx5dGljcyZpdD1TSUVNJml2PTIuMC4xJnZuPUNyaWJsLCBJbmMu
+plaintext : in=Cribl Stream Security Analytics&it=SIEM&iv=2.0.2&vn=Cribl, Inc.
+encoded   : aW49Q3JpYmwgU3RyZWFtIFNlY3VyaXR5IEFuYWx5dGljcyZpdD1TSUVNJml2PTIuMC4yJnZuPUNyaWJsLCBJbmMu
 ```
 
 Leave **Capture headers** at `false` — it writes the bearer token and API key into event payloads.
@@ -214,7 +214,8 @@ dotted path — change to `cursorRef`.
 | Token succeeds, zero events, no error | Service user missing **Read Only System Administration** (probably has `Report Management`) | Add the correct role, save |
 | Collection caps at 500 per run | `pagination.attribute` is `paging.cursor.cursorRef` | Change to `- cursorRef` |
 | Headers back to `changeme` after export | Exporter scrubs `*RequestHeaders[].value`, `username`, `password`, `clientSecretParamValue` | Re-paste the 5 values from **After you import the Pack** |
-| Scheduled runs re-collect the same window | State tracking disabled, or `disableTimeFilter: true` set alongside relative `earliest`/`latest` | Pick one: state tracking OR a sliding window — not both |
+| Scheduled runs re-collect the same window (duplicate events) | `dateFrom` expression using `earliest || state.latestTime+.001` — `earliest` wins on every scheduled run and state is bypassed | Use `state.latestTime ? (state.latestTime+.001).toPrecision(13) : earliest` instead. The Suppress function on `uuid` catches anything that slips through |
+| Duplicate `uuid` on arrival | Idira's `dateFrom` is inclusive, cursor pagination can replay, retries can double-deliver | The pack's Suppress function handles it (15-min window keyed on `uuid`). If you see dups downstream, extend the window or add a destination-side dedup |
 
 ---
 
@@ -234,9 +235,15 @@ Two caveats (verified against the 28 events in `data/samples/sample-audit.log`):
   `cloud_workspaces`, `vaulted_accounts`.
 - **Returned without being requested:** `isDr`, `originRegion`. Passed through, not dropped.
 
-**Dedup:** `uuid` is the stable identifier. State Tracking advances the window to
-`state.latestTime + .001` on each run, so a given event is requested in exactly one cycle. If you
-replay manually with Earliest/Latest, dedup on `uuid` at your Destination.
+**Dedup:** `uuid` is the stable identifier. Two layers:
+
+1. **Query-level** — State Tracking advances `dateFrom` to `state.latestTime + .001` so a given
+   event is requested in exactly one cycle.
+2. **Pipeline-level** — a Suppress function keyed on `uuid` (15-min window) catches the residual
+   cases: API cursor replay, same-millisecond `dateFrom` boundary collisions, and retry dups.
+
+If you replay manually with Earliest/Latest and span more than 15 minutes, extend the
+`suppressionPeriodSec` in the `cyberark_audit_parsing` pipeline or dedup at your Destination.
 
 See [Audit events and codes](https://docs.cyberark.com/audit-and-reports/latest/en/content/audit/product-audits/audit_events_and_codes.htm) for per-service `auditCode` reference.
 
@@ -255,6 +262,19 @@ cleanly. For how it works, see [Cribl University on YouTube](https://www.youtube
 ---
 
 ## Release notes
+
+### 2.0.2 — 2026-12-02
+- **Fixed state tracking.** `dateFrom` now uses `state.latestTime` when it exists and falls back
+  to `earliest` only on first run. Previously `earliest || state.latestTime+.001` meant
+  `earliest` always won on scheduled runs, so each run re-pulled the full relative window.
+- **Added Suppress function on `uuid`** in the parsing pipeline (15-minute window) — covers API
+  cursor replay, inclusive-boundary `dateFrom` collisions on same-millisecond events, and retry
+  dups. Idira's dev guide calls for destination-side dedup; this ships it in-pack.
+- Default schedule tuned: `cronSchedule: */5`, `earliest: -6m`, `latest: -1m` (1-minute overlap
+  guard + state tracking handles the rest).
+- `disableTimeFilter: true` — Cribl's post-filter is now off, since the state-driven `dateFrom`
+  in the Discover body is the authoritative time boundary.
+- Sample set replaced with a current `idira_audit.log` capture (10 events).
 
 ### 2.0.1 — 2026-12-01
 - **Fixed pagination attribute** — `cursorRef` (was `paging.cursor.cursorRef`, which silently

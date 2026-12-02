@@ -62,6 +62,6 @@ Idira_Telemetry:
   value: |-
     {
       "integration_name": "Cribl Stream Security Analytics",
-      "integration_version": "2.0.1",
+      "integration_version": "2.0.2",
       "vendor_name": "Cribl, Inc."
     }

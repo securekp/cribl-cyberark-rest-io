@@ -25,6 +25,8 @@ cyberark_audit_logs:
         stateMergeExpression: "(prevState.latestTime || 0) > newState.latestTime ?
           prevState : newState"
         enabled: true
+      earliest: -6m
+      latest: -1m
     enabled: false
   streamtags: []
   workerAffinity: false
@@ -51,7 +53,7 @@ cyberark_audit_logs:
                       "selectedFields": ["tenant_id","custom_data","arrival_timestamp","checksum","application_code","audit_code","timestamp","user_id","session_id","source","action_type","audit_type","component","target","command","message","username","action","uuid","service_name","cloud_roles","cloud_workspaces","cloud_workspaces_and_roles","cloud_assets","cloud_identities","vaulted_accounts","cloud_provider","account_name","target_platform","safe","target_account","identity_type","access_method","account_id","correlation_id"],
                       "filterModel": Object.assign({
                         "date": {
-                          "dateFrom": C.Time.strftime((earliest || (state.latestTime+.001).toPrecision(13)), "%Y-%m-%d %H:%M:%S.%LZ"),
+                          "dateFrom": C.Time.strftime((state.latestTime ? (state.latestTime+.001).toPrecision(13) : earliest), "%Y-%m-%d %H:%M:%S.%LZ"),
                           "dateTo": C.Time.strftime((latest || Date.now()/1000-1), "%Y-%m-%d %H:%M:%S.%LZ")
                         }
                       }, (C.vars['Idira_Collection'].application_code || []).length ? {"applicationCode": [{"op": "include", "params": C.vars['Idira_Collection'].application_code}]} : {})
@@ -74,7 +76,7 @@ cyberark_audit_logs:
       authentication: login
       timeout: 0
       useRoundRobinDns: false
-      disableTimeFilter: false
+      disableTimeFilter: true
       decodeUrl: false
       rejectUnauthorized: true
       captureHeaders: false
@@ -135,7 +137,7 @@ cyberark_audit_logs:
   savedState:
     restCollectorState:
       data:
-        latestTime: 1770468907.041
+        latestTime: 0
   notifications: []
   description: Collects platform-wide audit events from the Idira Audit Service
     via the SIEM Integration API (createQuery / results stream pattern). Job ID

@@ -1,11 +1,5 @@
-KLFDbK:
-  sampleName: sample-audit.log
-  created: 1770157460644
-  size: 181622
-  numEvents: 28
-nFJOKl:
-  sampleName: cyberark1.log
-  ttl: 24
-  created: 1796141612810
-  size: 740945
-  numEvents: 100
+q497s5:
+  sampleName: idira_audit.log
+  created: 1796244780063
+  size: 60961
+  numEvents: 10
