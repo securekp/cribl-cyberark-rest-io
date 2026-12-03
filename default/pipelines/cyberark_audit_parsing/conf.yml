@@ -11,6 +11,14 @@ functions:
       srcField: _raw
       fieldFilterExpr: value!=null && value!=""
     description: Parse JSON and drop fields with null or blank values
+  - id: suppress
+    filter: uuid != null && uuid != ""
+    disabled: false
+    conf:
+      keyExpr: uuid
+      numToSuppress: 1
+      suppressionPeriodSec: 900
+    description: Suppress duplicate Idira audit events on uuid for 15 min — covers API cursor replay, inclusive-boundary dateFrom collisions, and retry dups
   - id: serialize
     filter: "true"
     disabled: false
