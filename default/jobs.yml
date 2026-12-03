@@ -44,9 +44,9 @@ cyberark_audit_logs:
           /createQuery`"
         discoverRequestHeaders:
           - name: x-api-key
-            value: changeme
+            value: "`${C.Secret(C.vars['Idira_Secrets'].siem_api_key, 'text').value}`"
           - name: x-cybr-telemetry
-            value: changeme
+            value: "`${C.Encode.base64(`in=${C.vars['Idira_Telemetry'].integration_name}&it=SIEM&iv=${C.vars['Idira_Telemetry'].integration_version}&vn=${C.vars['Idira_Telemetry'].vendor_name}`).replace(/\\+/g,'-').replace(/\\//g,'_')}`"
         discoverBody: |-
           {"query": {
                       "pageSize": C.vars['Idira_Collection'].page_size,
@@ -109,7 +109,7 @@ cyberark_audit_logs:
       authHeaderExpr: "`Bearer ${token}`"
       authRequestHeaders:
         - name: x-cybr-telemetry
-          value: changeme
+          value: "`${C.Encode.base64(`in=${C.vars['Idira_Telemetry'].integration_name}&it=SIEM&iv=${C.vars['Idira_Telemetry'].integration_version}&vn=${C.vars['Idira_Telemetry'].vendor_name}`).replace(/\\+/g,'-').replace(/\\//g,'_')}`"
       username: changeme
       password: changeme
       tokenRespAttribute: access_token
@@ -117,9 +117,9 @@ cyberark_audit_logs:
         results`"
       collectRequestHeaders:
         - name: x-api-key
-          value: changeme
+          value: "`${C.Secret(C.vars['Idira_Secrets'].siem_api_key, 'text').value}`"
         - name: x-cybr-telemetry
-          value: changeme
+          value: "`${C.Encode.base64(`in=${C.vars['Idira_Telemetry'].integration_name}&it=SIEM&iv=${C.vars['Idira_Telemetry'].integration_version}&vn=${C.vars['Idira_Telemetry'].vendor_name}`).replace(/\\+/g,'-').replace(/\\//g,'_')}`"
       collectBody: 'JSON.parse(`{ "cursorRef" : "${cursorRef}"}`)'
     destructive: false
     encoding: utf8

@@ -16,11 +16,11 @@ Ships one REST collector, its breaker ruleset, and a route + pipeline that strip
 
 ## ⚠️ Upgrading from 1.x
 
-**2.0.0 removed the Identity Security Platform collector (`cyberark_identity_logs`).** Because the
-Pack ID is unchanged, an upgrade applies **in place**: that job, its saved state, its pipeline,
-and its route are deleted. Any Worker Group route of yours that filters on
-`cyberark_identity_logs` will go quiet **without raising an error**. Export that collector before
-upgrading if you still need it; it cannot be certified under the Audit Service kit.
+**2.0.0 removed the Identity Security Platform collector (`cyberark_identity_logs`).** Because
+the Pack ID is unchanged, an upgrade applies **in place**: that job, its saved state, its
+pipeline, and its route are deleted. Any Worker Group route of yours that filters on
+`cyberark_identity_logs` will go quiet **without raising an error**. Export that collector
+before upgrading if you still need it; it cannot be certified under the Audit Service kit.
 
 ---
 
@@ -39,16 +39,16 @@ upgrading if you still need it; it cannot be certified under the Audit Service k
 
 ---
 
-## Deployment
+## Setup in CyberArk / Idira
 
-### Step 1 — OAuth2 Server web app
+### 1. OAuth2 Server web app
 
 **Identity Administration → Inventory → Targets → Applications → Add Web Apps → Custom** → add
 **OAuth2 Server**.
 
 | Tab | Setting |
 |:--|:--|
-| Settings | **Application ID** = `cribl_audit_app` (this is the last path segment of the token URL) |
+| Settings | **Application ID** = `cribl_audit_app` (last path segment of the token URL) |
 | Tokens | Token Type `jwtRS256`, enable **Client Creds** auth method |
 | Scope | Add `isp.audit.events:read` |
 | Advanced | Paste the claim script below |
@@ -58,23 +58,24 @@ setClaim('tenant_id', TenantData.Get("CybrTenantID"));
 setClaim('aud', 'cyberark.isp.audit');
 ```
 
-**Without the Advanced claim script the token is issued but rejected by the Audit Service.**
+> **Without the Advanced claim script the token is issued but rejected by the Audit Service
+> (403 Forbidden on `createQuery`).**
 
 Set **Allowed REST APIs** to the endpoints this Pack calls — not `.*`.
 
-### Step 2 — Service user
+### 2. Service user
 
 1. **Inventory → Identities → Users → Add User** — set **Status: is OAuth confidential client**.
    Note the full UPN (e.g. `svc_cribl_audit@cyberark.cloud.12345`); this UPN is the `client_id`.
-2. **Unset `Password must be changed at next login`** and confirm the user is **not locked**. Both
-   cause `400 access_denied / invalid client creds or client not allowed` — same message as a
-   wrong password. Log in once as the user in a private browser if in doubt.
+2. **Unset `Password must be changed at next login`** and confirm the user is **not locked**.
+   Both cause `400 access_denied / invalid client creds or client not allowed` — the same error
+   as a wrong password. Log in once as the user in a private browser if in doubt.
 3. **Users → Sets → All Service Users** → open user → **Application Settings** → add the OAuth2
    app.
 4. Grant the user the **Read Only System Administration** role right — exactly as written.
    `Report Management` returns zero events with no error.
-5. Back on the OAuth2 app → **Permissions** → add the user **directly** (not only via a role) with
-   **Grant, View, Run, Automatically Deploy**. Save.
+5. Back on the OAuth2 app → **Permissions** → add the user **directly** (not only via a role)
+   with **Grant, View, Run, Automatically Deploy**. Save.
 
 #### Verify auth before configuring Cribl
 
@@ -87,17 +88,17 @@ curl -X POST https://<identity_host>/oauth2/token/<app_id> \
 ```
 
 A healthy response has `access_token`. Any `400 access_denied` means the token endpoint reached
-the app but CyberArk rejected the user — see the **Troubleshooting** table below.
+the app but CyberArk rejected the user — see **Troubleshooting**.
 
 Reference: [Export audit activities to SIEM applications](https://docs.cyberark.com/setup/latest/en/content/setup-space/ecosystem-integration/integrate-siem-main.htm)
 
-### Step 3 — SIEM API key
+### 3. SIEM API key
 
-An administrator with the **Show Export to SIEM in Administration space** right opens the **Setup**
-space → **Integrations → Export to SIEM → Create → Create SIEM integration**.
+An administrator with the **Show Export to SIEM in Administration space** right opens the
+**Setup** space → **Integrations → Export to SIEM → Create → Create SIEM integration**.
 
 - **Copy the API key immediately — it is shown once and cannot be re-displayed.**
-- Copy the **API base URL** shown for the integration — this is your `audit_host`.
+- Copy the **API base URL** — this is your `audit_host`.
 - The integration's name and description cannot be edited afterwards.
 
 Reference: [Integrate Audit with third-party SIEM applications](https://docs.cyberark.com/setup/latest/en/content/siem-integration/siem-export-3rd-party.htm)
@@ -113,45 +114,49 @@ Reference: [Integrate Audit with third-party SIEM applications](https://docs.cyb
 | Name | Type | Value |
 |:--|:--|:--|
 | `cyberark_api_key` | API Key and Secret Key | OAuth2 service user's Client ID + Client Secret |
-| `cyberark_audit_x_api_key` | Text | SIEM integration API key (Step 3) |
+| `cyberark_audit_x_api_key` | Text | SIEM integration API key (from **Setup** step 3) |
 
 ### Set the Pack Variables
 
-**Knowledge → Variables.** All five ship with defaults. The collector reads from them — you never
+**Knowledge → Variables.** All five ship with defaults; the collector reads from them — you never
 hand-edit the collector form.
 
-| Variable | Required? | Keys |
+| Variable | Status | Keys |
 |:--|:--|:--|
-| `CyberArk_Hosts` | **Required** | `audit_host` (from the SIEM integration page), `identity_host` (your tenant ID host, e.g. `<tenant>.id.cyberark.cloud` — still required: the OAuth token comes from here) |
-| `Idira_Secrets` | Rename only | `api_key` → `cyberark_api_key`, `siem_api_key` → `cyberark_audit_x_api_key` |
-| `Idira_OAuth` | **Required** | `app_id` = `cribl_audit_app` (must match exactly, or token request 404s), `scope` = `isp.audit.events:read` |
-| `Idira_Collection` | Optional | `page_size` (500 is the API max), `application_code` = `[]` by default; populate (e.g. `["DPA"]`) to cut volume before it leaves Idira |
+| `CyberArk_Hosts` | **Required** | `audit_host` (from the SIEM integration page); `identity_host` = `<tenant>.id.cyberark.cloud` — still required: the OAuth token is minted here |
+| `Idira_OAuth` | **Required** | `app_id` = `cribl_audit_app` (must match the OAuth2 app exactly, or the token request 404s); `scope` = `isp.audit.events:read` |
 | `Idira_Telemetry` | **Required** | `integration_name`, `integration_version` (must match Pack version `2.0.2`), `vendor_name`. `it` is fixed at `SIEM`. Never use `&` or `=` in `integration_name` or `vendor_name` |
+| `Idira_Secrets` | Only if you rename | `api_key` → `cyberark_api_key`, `siem_api_key` → `cyberark_audit_x_api_key` |
+| `Idira_Collection` | Optional | `page_size` (500 is the API max); `application_code` — empty = all services, or e.g. `["DPA"]` to cut volume server-side |
+
+Leave **Capture headers** at `false` — it writes the bearer token and API key into event payloads.
 
 ---
 
-## ⚠️ After you import the Pack — 5 fields, 2 values
+## ⚠️ After importing from a `.crbl` export
 
-**Cribl's Pack exporter replaces request-header values and client-secret fields with `changeme`.**
-This stops credentials leaking into a distributed Pack and is not configurable; `safeHeaders` does
-not exempt a header.
+**Skip this section if you installed from the Git repo** — the repo carries the real header
+expressions. It only applies when importing an **exported `.crbl` artifact** or re-importing a
+Pack you've exported in the UI.
 
-Scrubbed on export: `*RequestHeaders[].value`, `username`, `password`, `clientSecretParamValue`.
-URLs, request bodies, and request params survive — which is why the OAuth2 credential lives in
-`loginBody` (preserved) rather than an `Authorization: Basic` header (scrubbed).
+Cribl's exporter scrubs `*RequestHeaders[].value`, `username`, `password`, and
+`clientSecretParamValue` to `changeme`. This is deliberate (prevents credentials leaking into
+distributed Packs) and not configurable. URLs, request bodies, and request params survive —
+which is why the OAuth2 credential lives in `loginBody` (preserved) rather than an
+`Authorization: Basic` header (scrubbed).
 
-Five fields, **only two distinct values** to paste:
+Five fields, **only two distinct values** to re-paste:
 
-**Value 1 — SIEM API key** (paste into `x-api-key` on Discover AND Collect):
+**Value 1 — SIEM API key** (into `x-api-key` on Discover and Collect):
 
 ```javascript
-C.Secret(C.vars['Idira_Secrets'].siem_api_key, 'text').value
+`${C.Secret(C.vars['Idira_Secrets'].siem_api_key, 'text').value}`
 ```
 
-**Value 2 — telemetry** (paste into `x-cybr-telemetry` on Discover, Collect, AND Authentication):
+**Value 2 — telemetry** (into `x-cybr-telemetry` on Discover, Collect, and Authentication):
 
 ```javascript
-C.Encode.base64(`in=${C.vars['Idira_Telemetry'].integration_name}&it=SIEM&iv=${C.vars['Idira_Telemetry'].integration_version}&vn=${C.vars['Idira_Telemetry'].vendor_name}`).replace(/\+/g,'-').replace(/\//g,'_')
+`${C.Encode.base64(`in=${C.vars['Idira_Telemetry'].integration_name}&it=SIEM&iv=${C.vars['Idira_Telemetry'].integration_version}&vn=${C.vars['Idira_Telemetry'].vendor_name}`).replace(/\+/g,'-').replace(/\//g,'_')}`
 ```
 
 | # | Where | Field | Paste |
@@ -163,18 +168,37 @@ C.Encode.base64(`in=${C.vars['Idira_Telemetry'].integration_name}&it=SIEM&iv=${C
 | 5 | Authentication | `x-cybr-telemetry` | Value 2 |
 | — | Authentication | `username`, `password` | leave `changeme` — unused |
 
-**Verify the decoded telemetry header before go-live.** With the shipped defaults it is:
+**Verify the decoded telemetry header before go-live.** With the shipped defaults:
 
 ```
 plaintext : in=Cribl Stream Security Analytics&it=SIEM&iv=2.0.2&vn=Cribl, Inc.
 encoded   : aW49Q3JpYmwgU3RyZWFtIFNlY3VyaXR5IEFuYWx5dGljcyZpdD1TSUVNJml2PTIuMC4yJnZuPUNyaWJsLCBJbmMu
 ```
 
-Leave **Capture headers** at `false` — it writes the bearer token and API key into event payloads.
+> **Maintainers:** the Git source carries the real expressions. If you re-export a `.crbl` from
+> Stream and re-commit, expect these five values to flip back to `changeme` — restore them from
+> the pre-export diff before pushing.
 
-> **Note for maintainers.** The Git repo keeps real expressions in these fields rather than
-> `changeme`; only the exported `.crbl` carries `changeme`. Re-exporting and committing flips them
-> back — that's the exporter, not a regression.
+---
+
+## Run and verify
+
+1. Configure your Destination(s).
+2. Review the route and pipeline, transform or enrich as desired.
+3. Enable **Scheduling** on the collector.
+
+Time filters are pre-configured: the collector ships `earliest: -6m`, `latest: -1m`, schedule
+`*/5`, and full State Tracking. State drives `dateFrom` once the first run completes — the
+`earliest/latest` values only matter on first run and for manual replays.
+
+### Verify pagination on your first run
+
+Pick a window with >500 events, run with explicit Earliest/Latest, and count
+`/api/audits/stream/results` calls in the Task logs.
+
+- **Expected:** more than one `results` call, total events above 500.
+- **If you see exactly one call and exactly 500 events:** `pagination.attribute` is the dotted
+  path `paging.cursor.cursorRef` instead of the leaf `cursorRef`. See **Pagination** below.
 
 ---
 
@@ -198,10 +222,48 @@ pagination:
 >
 > `sortModel` in the Discover body is ignored by the Audit Service — cosmetic.
 
-**Verify on your first run:** pick a window with >500 events, run with explicit Earliest/Latest,
-and count `/api/audits/stream/results` calls in the Task logs. Expected: more than one call, total
-events above 500. Exactly one call and exactly 500 events means your `attribute` is still the
-dotted path — change to `cursorRef`.
+---
+
+## Deduplication
+
+`uuid` is the stable event identifier. The pack applies two in-stream layers:
+
+1. **Query-level** — State Tracking advances `dateFrom` to `state.latestTime + .001` so a given
+   event is requested in exactly one cycle.
+2. **Pipeline-level** — a Suppress function keyed on `uuid` (15-min window) catches intra-run
+   cursor replay.
+
+> **Expect residual duplicates — dedup at the destination on `uuid`.** Suppress keeps state
+> **in memory per worker process**, and each scheduled collection run spawns a fresh task, so
+> the cache does not carry across runs or across workers. Combined with the API's inclusive
+> `dateFrom`, cursor replay, and HTTP retry behavior, some events will arrive 2–3 times. Final
+> deduplication is the integrator's responsibility per the Idira SIEM dev guide:
+>
+> - **Splunk** — search-time `| dedup uuid`, or an index-time `TRANSFORMS` on the `uuid` field
+> - **Elastic / OpenSearch** — set `_id` to `uuid` on ingest so exact duplicates overwrite
+> - **Cribl Lake / Search** — dedup at query time, or compact in a scheduled job on `uuid`
+> - **Other destinations** — any unique-key enforcement on `uuid` will do
+
+---
+
+## Field mapping
+
+The request uses **snake_case**, the response uses **camelCase** (e.g. request
+`application_code` → response `applicationCode`).
+
+| Response field | Notes |
+|:--|:--|
+| `uuid` | Stable event identifier. Used for dedup |
+| `timestamp` | Unix epoch in **milliseconds**. The breaker auto-detects the unit. Preserved in UTC |
+| `tenantId`, `applicationCode`, `serviceName`, `component`, `auditCode`, `auditType`, `actionType`, `action`, `username`, `userId`, `source`, `message`, `customData`, `target`, `targetAccount`, `targetPlatform`, `safe`, `sessionId`, `accountId`, `accountName`, `accessMethod`, `identityType`, `correlationId`, `command`, `cloudProvider`, `cloudAssets`, `cloudIdentities`, `cloudWorkspacesAndRoles` | Present on every event; frequently `null` |
+
+Verified against the shipped sample:
+
+- **Never returned despite being requested:** `arrival_timestamp`, `checksum`, `cloud_roles`,
+  `cloud_workspaces`, `vaulted_accounts`.
+- **Returned without being requested:** `isDr`, `originRegion`. Passed through, not dropped.
+
+See [Audit events and codes](https://docs.cyberark.com/audit-and-reports/latest/en/content/audit/product-audits/audit_events_and_codes.htm) for the per-service `auditCode` reference.
 
 ---
 
@@ -210,54 +272,12 @@ dotted path — change to `cursorRef`.
 | Symptom | Cause | Fix |
 |:--|:--|:--|
 | `400 access_denied / invalid client creds or client not allowed` | Service user locked, password change required, missing Run permission, scope not registered on the app, wrong `client_id` format (short name instead of full UPN), or special chars in password corrupted by shell `-d` | Walk through the Step 2 curl checks. Lockout silently reports the same message as a wrong password |
-| `400 Bad Request / Bad request syntax` on `createQuery` | Discover body missing a time filter — `earliest`/`latest` unset and no state-tracking `latestTime` yet | On the first run, set **Earliest** (e.g. `-1h`) explicitly in the Run panel. State tracking takes over after one successful run |
+| `400 Bad Request / Bad request syntax` on `createQuery` | Discover body missing a time filter — no `earliest` and no state-tracking `latestTime` yet | Set **Earliest** (e.g. `-1h`) in the Run panel for the first run; state tracking takes over afterwards |
+| `403 Forbidden` on `createQuery` | Missing Advanced-tab claim script on the OAuth2 app; mismatched SIEM API key vs `audit_host`; or scrubbed `x-api-key`/`x-cybr-telemetry` headers after a `.crbl` import | Confirm the claim script (Step 1), re-copy the SIEM API key, and re-paste the 5 header values from **After importing from a `.crbl` export** |
 | Token succeeds, zero events, no error | Service user missing **Read Only System Administration** (probably has `Report Management`) | Add the correct role, save |
 | Collection caps at 500 per run | `pagination.attribute` is `paging.cursor.cursorRef` | Change to `- cursorRef` |
-| Headers back to `changeme` after export | Exporter scrubs `*RequestHeaders[].value`, `username`, `password`, `clientSecretParamValue` | Re-paste the 5 values from **After you import the Pack** |
-| Scheduled runs re-collect the same window (duplicate events) | `dateFrom` expression using `earliest || state.latestTime+.001` — `earliest` wins on every scheduled run and state is bypassed | Use `state.latestTime ? (state.latestTime+.001).toPrecision(13) : earliest` instead. The Suppress function on `uuid` catches anything that slips through |
-| Duplicate `uuid` on arrival | Idira's `dateFrom` is inclusive, cursor pagination can replay, retries can double-deliver | The pack's Suppress function handles it (15-min window keyed on `uuid`). If you see dups downstream, extend the window or add a destination-side dedup |
-
----
-
-## Field mapping
-
-The request uses **snake_case**, the response uses **camelCase** (e.g. request `application_code`
-→ response `applicationCode`).
-
-| Response field | Notes |
-|:--|:--|
-| `uuid` | Stable event identifier. Used for dedup |
-| `timestamp` | Unix epoch in **milliseconds**. The breaker auto-detects the unit. Preserved in UTC |
-| `tenantId`, `applicationCode`, `serviceName`, `component`, `auditCode`, `auditType`, `actionType`, `action`, `username`, `userId`, `source`, `message`, `customData`, `target`, `targetAccount`, `targetPlatform`, `safe`, `sessionId`, `accountId`, `accountName`, `accessMethod`, `identityType`, `correlationId`, `command`, `cloudProvider`, `cloudAssets`, `cloudIdentities`, `cloudWorkspacesAndRoles` | Present on every event; frequently `null` |
-
-Two caveats (verified against the 28 events in `data/samples/sample-audit.log`):
-- **Never returned despite being requested:** `arrival_timestamp`, `checksum`, `cloud_roles`,
-  `cloud_workspaces`, `vaulted_accounts`.
-- **Returned without being requested:** `isDr`, `originRegion`. Passed through, not dropped.
-
-**Dedup:** `uuid` is the stable identifier. Two layers:
-
-1. **Query-level** — State Tracking advances `dateFrom` to `state.latestTime + .001` so a given
-   event is requested in exactly one cycle.
-2. **Pipeline-level** — a Suppress function keyed on `uuid` (15-min window) catches the residual
-   cases: API cursor replay, same-millisecond `dateFrom` boundary collisions, and retry dups.
-
-If you replay manually with Earliest/Latest and span more than 15 minutes, extend the
-`suppressionPeriodSec` in the `cyberark_audit_parsing` pipeline or dedup at your Destination.
-
-See [Audit events and codes](https://docs.cyberark.com/audit-and-reports/latest/en/content/audit/product-audits/audit_events_and_codes.htm) for per-service `auditCode` reference.
-
----
-
-## Final steps
-
-1. Configure your Destination(s).
-2. Review the route and pipeline, transform or enrich as desired.
-3. Enable **Scheduling** on the collector.
-
-**Time filters** are pre-configured to work with either run-time Earliest/Latest or full State
-Tracking — no change normally needed. State Tracking is what makes a transient failure resume
-cleanly. For how it works, see [Cribl University on YouTube](https://www.youtube.com/@Cribl_University/videos).
+| Scheduled runs re-collect the same window (duplicate events) | `dateFrom` expression using `earliest || state.latestTime+.001` — `earliest` wins on every scheduled run and state is bypassed | Use `state.latestTime ? (state.latestTime+.001).toPrecision(13) : earliest`. The Suppress function on `uuid` catches intra-run residuals |
+| 2–3 duplicate `uuid`s arriving at the destination | Suppress state is per-worker-process; cross-run cursor replay / inclusive `dateFrom` / retry dups slip through | Expected residual. Dedup at the destination on `uuid` — see **Deduplication** |
 
 ---
 
@@ -267,21 +287,22 @@ cleanly. For how it works, see [Cribl University on YouTube](https://www.youtube
 - **Fixed state tracking.** `dateFrom` now uses `state.latestTime` when it exists and falls back
   to `earliest` only on first run. Previously `earliest || state.latestTime+.001` meant
   `earliest` always won on scheduled runs, so each run re-pulled the full relative window.
-- **Added Suppress function on `uuid`** in the parsing pipeline (15-minute window) — covers API
-  cursor replay, inclusive-boundary `dateFrom` collisions on same-millisecond events, and retry
-  dups. Idira's dev guide calls for destination-side dedup; this ships it in-pack.
-- Default schedule tuned: `cronSchedule: */5`, `earliest: -6m`, `latest: -1m` (1-minute overlap
-  guard + state tracking handles the rest).
-- `disableTimeFilter: true` — Cribl's post-filter is now off, since the state-driven `dateFrom`
-  in the Discover body is the authoritative time boundary.
-- Sample set replaced with a current `idira_audit.log` capture (10 events).
+- **Added Suppress function on `uuid`** in the parsing pipeline (15-minute window) — catches
+  intra-run cursor replay and inclusive-boundary `dateFrom` collisions. Destination-side dedup
+  still required for cross-run / cross-worker residuals.
+- Default schedule tuned: `cronSchedule: */5`, `earliest: -6m`, `latest: -1m`.
+- `disableTimeFilter: true` — Cribl's post-filter is now off; the state-driven `dateFrom` in
+  the Discover body is the authoritative time boundary.
+- Git source now carries real header expressions. Importing from a `.crbl` export still needs
+  the 5-paste step; importing from the repo does not.
+- Sample set replaced with a current `idira_audit.log` capture (10 events, scrubbed).
 
 ### 2.0.1 — 2026-12-01
 - **Fixed pagination attribute** — `cursorRef` (was `paging.cursor.cursorRef`, which silently
-  capped at one 500-event page per run). Verified live.
-- **Added Troubleshooting section** covering the common install-time failures.
-- Step 2 now calls out the OAuth confidential client flag, must-change-password trap, lockout
-  check, and full-UPN `client_id` format, with a pre-Cribl curl sanity check.
+  capped at one 500-event page per run). Verified live (CyberArk Support case 00037281).
+- Added Troubleshooting section and a pre-Cribl curl sanity check in Step 2.
+- Service-user setup now calls out the OAuth confidential client flag, must-change-password
+  trap, lockout check, and full-UPN `client_id` format.
 
 ### 2.0.0 — 2026-11-19
 **Breaking:** removed the Identity Security Platform collector (`/Redrock/query` is an Idira
@@ -296,9 +317,11 @@ OAuth2 client credentials survive export (post-import entry: 7 fields / 4 values
 `Allowed REST APIs = .*` → restrict to endpoints called, added OAuth2 app token type /
 Client Creds / Advanced claim script.
 **Unchanged (backward compatibility):** Pack ID, job ID `cyberark_audit_logs`, pipeline
-`cyberark_audit_parsing`, breaker rulesets, `CyberArk_Hosts` Variable, Secret names.
+`cyberark_audit_parsing`, breaker ruleset `CyberArk_API_Ruleset`, `CyberArk_Hosts` Variable,
+Secret names.
 
-### 1.0.0 — 2026-02-09 — Initial release.
+### 1.0.0 — 2026-02-09
+Initial release.
 
 ---
 
